@@ -7,7 +7,7 @@ export type Mail = Readonly<{ to: string; subject: string; html: string; text: s
 type Body = Readonly<{ to: string; subject: string; kicker?: string; title: string; lines: readonly string[]; button?: { href: string; label: string }; footer: readonly string[] }>;
 
 const compose = async (s: Settings, b: Body): Promise<Mail> => {
-  const accent = isColor(s.accent) ? s.accent : "#4f46e5";
+  const accent = isColor(s.accent) ? s.accent : "#2f5d8a";
   const page = await html`<!doctype html><html><body style="margin:0;background:#f5f5f2;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#18181b">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:14px;border:1px solid #e4e4e0">

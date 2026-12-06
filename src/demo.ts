@@ -42,7 +42,7 @@ const TABLES = ["checks", "monitors", "emails", "api_keys", "subscribers", "inci
 export const resetDemo = async (now = new Date()) =>
   sql.begin(async (tx) => {
     await tx`truncate ${tx(TABLES)} restart identity cascade`;
-    await tx`update settings set name = 'Status', logo_upload = null, accent = '#4f46e5', website_url = '', support_url = '', time_zone = 'America/New_York', email_from = '' where id = 1`;
+    await tx`update settings set name = 'Status', logo_upload = null, accent = '#2f5d8a', website_url = '', support_url = '', time_zone = 'America/New_York', email_from = '' where id = 1`;
     await writeSample(tx, now);
   });
 

@@ -17,7 +17,7 @@ export type Page = Readonly<{
   head?: Html;
 }>;
 
-const accentOf = (s: Settings) => (isColor(s.accent) ? s.accent : "#4f46e5");
+const accentOf = (s: Settings) => (isColor(s.accent) ? s.accent : "#2f5d8a");
 
 const onAccent = (hex: string) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);

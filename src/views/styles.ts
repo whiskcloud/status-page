@@ -5,7 +5,7 @@ export const css = String.raw`
 :root {
   --bg: #f6f6f3; --surface: #ffffff; --surface-2: #efefeb; --ink: #18181b; --muted: #6b6b70;
   --line: #e4e4df; --line-strong: #cfcfc8;
-  --accent: #4f46e5; --on-accent: #ffffff;
+  --accent: #2f5d8a; --on-accent: #ffffff;
   --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
   --accent-ink: color-mix(in oklab, var(--accent) 80%, var(--ink));
   --operational: #1f9d55; --degraded: #d4a20b; --partial: #ea7a1c; --major: #dc3545; --maintenance: #3b82f6; --empty: #dcdcd6;
@@ -90,12 +90,8 @@ footer.site .runs a { text-decoration: underline; text-underline-offset: 3px; }
 
 /* The banner */
 .banner { margin: 8px 0 28px; border-radius: 22px; padding: 26px 28px; display: flex; gap: 18px; align-items: center; background: color-mix(in oklab, var(--c) 11%, var(--surface)); border: 1px solid color-mix(in oklab, var(--c) 28%, transparent); position: relative; overflow: hidden; }
-.banner::after { content: ""; position: absolute; right: -60px; top: -60px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle, color-mix(in oklab, var(--c) 22%, transparent), transparent 70%); pointer-events: none; }
 .banner .mark { width: 52px; height: 52px; border-radius: 50%; background: var(--c); color: #fff; display: grid; place-items: center; flex: none; box-shadow: 0 0 0 7px color-mix(in oklab, var(--c) 18%, transparent); }
 .banner .mark .icon { width: 28px; height: 28px; stroke-width: 2.6; }
-.banner.s-operational .mark { animation: breathe 3.2s ease-in-out infinite; }
-@keyframes breathe { 50% { box-shadow: 0 0 0 11px color-mix(in oklab, var(--c) 10%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .banner .mark { animation: none !important; } }
 .banner h1 { font-size: clamp(1.45rem, 3.6vw, 2rem); margin: 0; }
 .banner p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
 
@@ -269,11 +265,11 @@ table.plain td { padding: 11px 20px; border-top: 1px solid var(--line); vertical
 .logo-preview img { height: 44px; border-radius: 8px; background: var(--surface-2); padding: 4px; }
 
 /* The live demo */
-.demo-bar { background: linear-gradient(90deg, var(--accent), color-mix(in oklab, var(--accent) 70%, #ec4899)); color: #fff; font-size: .88rem; font-weight: 600; }
+.demo-bar { background: var(--accent); color: #fff; font-size: .88rem; font-weight: 600; }
 .demo-bar .wrap { display: flex; gap: 12px; align-items: center; min-height: 42px; flex-wrap: wrap; justify-content: space-between; }
 .demo-bar a, .demo-bar button { color: #fff; }
 .demo-bar button { background: rgb(255 255 255 / .18); border: 0; border-radius: 9px; padding: 6px 12px; font: 650 .85rem/1 var(--font); cursor: pointer; }
-.demo-card { margin: 0 0 22px; padding: 22px 24px; display: flex; gap: 18px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: linear-gradient(135deg, var(--accent-soft), transparent 70%), var(--surface); }
+.demo-card { margin: 0 0 22px; padding: 22px 24px; display: flex; gap: 18px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--surface); }
 .demo-card h2 { margin: 0; font-size: 1.15rem; }
 
 /* Monitors on the components screen */

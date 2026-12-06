@@ -295,7 +295,7 @@ export const adminRoutes = (app: Hono) => {
     const support = text(b.support_url, 500);
     await store.saveSettings({
       name,
-      accent: isColor(b.accent) ? b.accent.toLowerCase() : "#4f46e5",
+      accent: isColor(b.accent) ? b.accent.toLowerCase() : "#2f5d8a",
       website_url: cleanUrl(b.website_url),
       support_url: support.startsWith("mailto:") && cleanEmail(support.slice(7)) ? support : cleanUrl(support),
       time_zone: isTimeZone(tz) ? tz : "UTC",
