@@ -13,7 +13,7 @@ It replaces Atlassian Statuspage or Instatus for most small businesses.
 
 Paste this into Claude Code, Codex, Cursor or any coding agent:
 
-> Read https://whisk.run/skill. Then clone https://github.com/Whisk-Hosting/status-page, deploy it to Whisk as a new app, and give me its address.
+> Read https://whisk.run/skill. Then clone https://github.com/whiskcloud/status-page, deploy it to Whisk as a new app, and give me its address.
 
 Your agent signs you up to Whisk if you're new, deploys the app, and gives you its address. It
 comes with sample data so every screen has something to show.
@@ -29,7 +29,7 @@ Once it's live, ask your agent to make it yours in plain words, for example:
 Prefer the command line?
 
 ```
-git clone https://github.com/Whisk-Hosting/status-page && cd status-page
+git clone https://github.com/whiskcloud/status-page && cd status-page
 whisk init --name status
 whisk deploy -m "Set up the status page"
 ```
