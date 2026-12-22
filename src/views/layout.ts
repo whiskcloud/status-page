@@ -2,7 +2,7 @@ import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { isColor } from "../model.js";
 import type { Settings } from "../store.js";
-import { canPost, type Identity } from "../whisk.js";
+import { canPost, type Identity } from "../identity.js";
 import { icon } from "./icons.js";
 
 export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;

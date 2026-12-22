@@ -108,7 +108,7 @@ scheduled jobs, email and security already taken care of. This app is one of the
 **Staff**
 - Staff are the business's Whisk team. Everyone on it can post incidents and change components.
 - Owners, admins and the `status-admins` group also manage subscribers, settings and API keys. The
-  rules are two lines in `src/whisk.ts`.
+  rules are two lines in `src/identity.ts`.
 
 ## API
 
@@ -145,9 +145,15 @@ src/model.ts          pure: statuses, the banner, maintenance state, uptime, tim
 src/monitor.ts        pure: what a check found and what it changes on the page
 src/checks.ts         fetches each monitor's address and writes what monitor.ts decided
 src/forms.ts          pure: reading staff forms and API bodies into changes
+src/*forms.ts         pure: what each screen reads and shows
+src/publicpages.ts    pure: what the public pages decide
+src/apijson.ts        pure: what the API reads and answers
+src/identity.ts       pure: who is asking and what they may do
+src/rows.ts           pure: shaping the rows the store reads and writes
 src/feeds.ts          pure: Atom, the badge, Statuspage-compatible JSON
 src/sample.ts         pure: the sample page, relative to now
-src/load.ts           gathers what a page needs, then works it out with model.ts
+src/load.ts           gathers what a page needs
+src/pagemodel.ts      pure: works the public page out from it with model.ts
 src/store.ts          one small query per function
 src/notify.ts         confirmation and update emails, written down first, sent in batches
 src/functions.ts      notify-subscribers, the monitor and the nightly tidy (Inngest, on Whisk's queue)

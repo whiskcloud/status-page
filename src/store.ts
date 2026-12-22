@@ -1,6 +1,8 @@
+//purity:shell
 import { randomBytes } from "node:crypto";
 import { sql, type Tx } from "./db.js";
 import type { Check, Monitor, MonitorInput } from "./monitor.js";
+import { countsByStatus, grouped, incidentComponentRows, resolvedAt, sentAt } from "./rows.js";
 import { hashKey, type Change, type Component, type Group, type Incident, type Kind, type State, type Status, type Update } from "./model.js";
 
 export { sql };
@@ -64,7 +66,7 @@ export const changesSince = async (from: Date): Promise<ReadonlyMap<number, read
     select component_id, status, at from status_changes where at >= ${from}
     union all
     select distinct on (component_id) component_id, status, at from status_changes where at < ${from} order by component_id, at desc`;
-  return rows.reduce((m, r) => m.set(r.component_id, [...(m.get(r.component_id) ?? []), { status: r.status, at: r.at }]), new Map<number, readonly Change[]>());
+  return grouped(rows, (r) => r.component_id, (r): Change => ({ status: r.status, at: r.at }));
 };
 
 const incidentCols = sql`i.id, i.kind, i.title, i.impact, i.state, i.starts_at, i.ends_at, i.resolved_at, i.created_at,
@@ -88,9 +90,9 @@ export const incidentPage = (limit: number, offset: number) =>
 export const incidentById = async (id: number) => (await sql<Incident[]>`select ${incidentCols} from incidents i where i.id = ${id}`)[0];
 
 export const updatesFor = async (ids: readonly number[]): Promise<ReadonlyMap<number, readonly Update[]>> => {
-  if (ids.length === 0) return new Map();
+  if (!ids.length) return new Map();
   const rows = await sql<Update[]>`select id, incident_id, state, body, at, author from incident_updates where incident_id in ${sql(ids)} order by at desc, id desc`;
-  return rows.reduce((m, u) => m.set(u.incident_id, [...(m.get(u.incident_id) ?? []), u]), new Map<number, readonly Update[]>());
+  return grouped(rows, (u) => u.incident_id, (u) => u);
 };
 
 export const updateById = async (id: number) =>
@@ -114,8 +116,8 @@ export const createIncident = (n: NewIncident) => sql.begin((tx) => insertIncide
 
 export const insertIncident = async (tx: Tx, n: NewIncident) => {
   const [i] = await tx<{ id: number }[]>`insert into incidents (kind, title, impact, state, starts_at, ends_at, resolved_at, created_by)
-    values (${n.kind}, ${n.title}, ${n.impact}, ${n.state}, ${n.starts_at}, ${n.ends_at}, ${n.state === "resolved" ? new Date() : null}, ${n.author}) returning id`;
-  if (n.component_ids.length) await tx`insert into incident_components ${tx(n.component_ids.map((component_id) => ({ incident_id: i.id, component_id })))}`;
+    values (${n.kind}, ${n.title}, ${n.impact}, ${n.state}, ${n.starts_at}, ${n.ends_at}, ${resolvedAt(n.state, new Date())}, ${n.author}) returning id`;
+  if (n.component_ids.length) await tx`insert into incident_components ${tx(incidentComponentRows(i.id, n.component_ids))}`;
   const [u] = await tx<{ id: number }[]>`insert into incident_updates (incident_id, state, body, notify, author) values (${i.id}, ${n.state}, ${n.body}, ${n.notify}, ${n.author}) returning id`;
   await setStatuses(tx, n.statuses);
   return { id: i.id, update_id: u.id };
@@ -146,7 +148,7 @@ export const editIncident = (id: number, e: { title: string; component_ids: read
   sql.begin(async (tx) => {
     await tx`update incidents set title = ${e.title}, starts_at = ${e.starts_at}, ends_at = ${e.ends_at} where id = ${id}`;
     await tx`delete from incident_components where incident_id = ${id}`;
-    if (e.component_ids.length) await tx`insert into incident_components ${tx(e.component_ids.map((component_id) => ({ incident_id: id, component_id })))}`;
+    if (e.component_ids.length) await tx`insert into incident_components ${tx(incidentComponentRows(id, e.component_ids))}`;
   });
 
 export const deleteIncident = (id: number) => sql`delete from incidents where id = ${id}`;
@@ -197,15 +199,15 @@ export const pendingEmails = (updateId: number, limit: number) =>
 
 export const recordEmail = async (e: { kind: string; to_email: string; subject: string; status: string; error?: string }) =>
   (await sql<{ id: number }[]>`insert into emails (kind, to_email, subject, status, error, sent_at)
-    values (${e.kind}, ${e.to_email}, ${e.subject}, ${e.status}, ${e.error ?? ""}, ${e.status === "sent" ? new Date() : null}) returning id`)[0].id;
+    values (${e.kind}, ${e.to_email}, ${e.subject}, ${e.status}, ${e.error ?? ""}, ${sentAt(e.status, new Date())}) returning id`)[0].id;
 
 export const markEmail = (id: number, status: string, error = "") =>
   sql`update emails set status = ${status}, error = ${error}, sent_at = case when ${status} = 'sent' then now() else sent_at end where id = ${id}`;
 
 export const emailTotals = async (updateIds: readonly number[]): Promise<ReadonlyMap<number, Readonly<Record<string, number>>>> => {
-  if (updateIds.length === 0) return new Map();
+  if (!updateIds.length) return new Map();
   const rows = await sql<{ update_id: number; status: string; n: number }[]>`select update_id, status, count(*)::int as n from emails where update_id in ${sql(updateIds)} group by 1, 2`;
-  return rows.reduce((m, r) => m.set(r.update_id, { ...(m.get(r.update_id) ?? {}), [r.status]: r.n }), new Map<number, Readonly<Record<string, number>>>());
+  return new Map([...grouped(rows, (r) => r.update_id, (r) => r)].map(([id, mine]) => [id, countsByStatus(mine)]));
 };
 
 export const recentEmails = (limit: number) =>
@@ -246,7 +248,7 @@ export const recentChecks = async (perComponent: number): Promise<ReadonlyMap<nu
     select component_id, at, ok, ms, error from (
       select component_id, at, ok, ms, error, row_number() over (partition by component_id order by at desc) as n from checks
     ) c where n <= ${perComponent} order by component_id, at desc`;
-  return rows.reduce((m, r) => m.set(r.component_id, [...(m.get(r.component_id) ?? []), { at: r.at, ok: r.ok, ms: r.ms, error: r.error }]), new Map<number, readonly Check[]>());
+  return grouped(rows, (r) => r.component_id, (r): Check => ({ at: r.at, ok: r.ok, ms: r.ms, error: r.error }));
 };
 
 export const dropOldChecks = async (olderThan: Date) => (await sql`delete from checks where at < ${olderThan}`).count;

@@ -1,4 +1,5 @@
-import { duration, type Status } from "./model.js";
+import { duration, isOpen, maintenanceState, type Incident, type Status } from "./model.js";
+import type { NewIncident, NewUpdate } from "./store.js";
 
 export const FAILS_TO_ALERT = 2;
 export const TIMEOUT_MS = 10_000;
@@ -75,15 +76,38 @@ export type MonitorInput = Readonly<{ url: string; keyword: string; slow_ms: num
 
 export const DEMO_HOSTS: readonly string[] = ["example.com", "example.org"];
 
+export const byScheme = <T>(u: URL, secure: T, plain: T) => (u.protocol === "https:" ? secure : plain);
+
+export const isWeb = (u: URL) => u.protocol === "https:" || u.protocol === "http:";
+
+const parsedUrl = (raw: string): URL | undefined => {
+  try {
+    return new URL(raw);
+  } catch {
+    return undefined;
+  }
+};
+
+export const headerText = (value: unknown) => (typeof value === "string" ? value : null);
+
+export const redirectTarget = (res: Readonly<{ status: number; location: string | null }>, from: URL, hopsLeft: number) =>
+  res.status >= 300 && res.status < 400 && res.location && hopsLeft > 0 ? new URL(res.location, from) : undefined;
+
+export const failureReason = (err: unknown) => {
+  const e = err as { name?: string; message?: string; code?: string; cause?: { code?: string } };
+  const code = e.code ?? e.cause?.code ?? "";
+  if (e.name === "TimeoutError" || e.name === "AbortError") return `No answer in ${TIMEOUT_MS / 1000} seconds`;
+  if (code === "ENOTFOUND") return "Address not found";
+  if (code === "ECONNREFUSED") return "Connection refused";
+  if (code.startsWith("CERT") || code.includes("TLS") || code === "DEPTH_ZERO_SELF_SIGNED_CERT" || code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE") return "Certificate problem";
+  return (e.message ?? String(err)).slice(0, 200);
+};
+
 export const monitorFrom = (b: Readonly<Record<string, unknown>>, onlyHosts?: readonly string[]): { ok: true; value: MonitorInput } | { ok: false; error: string } => {
   const raw = typeof b.url === "string" ? b.url.trim() : "";
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return { ok: false, error: "Enter the address to check, starting with https://." };
-  }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return { ok: false, error: "Enter the address to check, starting with https://." };
+  const u = parsedUrl(raw);
+  if (!u) return { ok: false, error: "Enter the address to check, starting with https://." };
+  if (!isWeb(u)) return { ok: false, error: "Enter the address to check, starting with https://." };
   if (u.username || u.password) return { ok: false, error: "Leave the user name and password out of the address." };
   if (!publicHost(u.hostname)) return { ok: false, error: "That address is not on the public internet." };
   if (onlyHosts && !onlyHosts.includes(u.host)) return { ok: false, error: `The demo checks ${onlyHosts.join(" and ")} only.` };
@@ -135,3 +159,46 @@ export const averageMs = (cs: readonly Pick<Check, "ms" | "ok">[]): number | nul
   const ms = cs.filter((c) => c.ok && c.ms !== null).map((c) => c.ms as number);
   return ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null;
 };
+
+export const stillWatching = (fresh: Monitor | undefined, checked: Pick<Monitor, "url">): Monitor | undefined => (fresh && fresh.url === checked.url ? fresh : undefined);
+
+export const contextFor = (m: Monitor, incidents: readonly Incident[], name: string | undefined, now: Date): Context => {
+  const about = (i: Incident) => i.component_ids.includes(m.component_id);
+  return {
+    name: name ?? "This component",
+    now,
+    inMaintenance: incidents.some((i) => about(i) && i.kind === "maintenance" && maintenanceState(i, now) === "in_progress"),
+    coveredByIncident: incidents.some((i) => about(i) && i.kind === "incident" && i.id !== m.incident_id && isOpen(i, now)),
+    ownIncidentOpen: incidents.some((i) => i.id === m.incident_id && isOpen(i, now)),
+  };
+};
+
+export const statusesFrom = (componentId: number, fx: Effects): ReadonlyMap<number, Status> => new Map(fx.status ? [[componentId, fx.status] as const] : []);
+
+export const incidentToOpen = (componentId: number, fx: Effects): NewIncident | undefined =>
+  fx.open
+    ? { kind: "incident", title: fx.open.title, impact: "major", state: "investigating", starts_at: null, ends_at: null, component_ids: [componentId], statuses: statusesFrom(componentId, fx), body: fx.open.body, notify: true, author: "Monitor" }
+    : undefined;
+
+export const updateToResolve = (componentId: number, fx: Effects, incidents: readonly Incident[]): NewUpdate | undefined =>
+  fx.resolve
+    ? {
+        incident_id: fx.resolve.incident_id,
+        state: "resolved",
+        impact: incidents.find((i) => i.id === fx.resolve?.incident_id)?.impact ?? "major",
+        body: fx.resolve.body,
+        notify: true,
+        author: "Monitor",
+        statuses: statusesFrom(componentId, fx),
+        closes: true,
+      }
+    : undefined;
+
+export const announceable = (updates: readonly (number | null | undefined)[]) => updates.filter((x): x is number => typeof x === "number");
+
+export const isUp = (o: Outcome) => o.state !== "down";
+
+export const dueMonitors = (all: readonly Monitor[], only: number | undefined) => all.filter((m) => (only === undefined ? !m.paused : m.component_id === only));
+
+export const failures = (checked: readonly Monitor[], results: readonly PromiseSettledResult<unknown>[]) =>
+  results.flatMap((r, k) => (r.status === "rejected" ? [{ component_id: checked[k].component_id, err: String(r.reason) }] : []));

@@ -1,18 +1,13 @@
+//purity:shell
+import { BATCH } from "./batches.js";
 import { demoOn } from "./demo.js";
-import { confirmEmail, updateEmail, type Mail } from "./emails.js";
+import { confirmEmail, fromHeader, updateEmail, type Mail } from "./emails.js";
 import { formatWhen, stateLabel } from "./model.js";
 import * as store from "./store.js";
 import { enqueue, log, publicUrl, queueAvailable, whiskApi } from "./whisk.js";
 
-export const BATCH = 40;
-
-const fromHeader = (s: store.Settings) => {
-  const name = s.name.replace(/["\\\r\n]/g, "");
-  return s.email_from ? `"${name} status" <${s.email_from}>` : `"${name} status" <status@whisk.page>`;
-};
-
 const deliver = async (s: store.Settings, m: Mail): Promise<"sent" | "demo"> => {
-  if (demoOn()) return "demo";
+  if (demoOn) return "demo";
   await whiskApi("/email/send", { to: m.to, subject: m.subject, html: m.html, text: m.text, from: fromHeader(s) });
   return "sent";
 };
@@ -64,17 +59,29 @@ export const sendBatch = async (updateId: number) => {
   return rows.length;
 };
 
+const pause = () => new Promise((r) => setTimeout(r, 1000));
+
+const drain = async (updateId: number): Promise<void> => {
+  const sent = await sendBatch(updateId);
+  if (!sent) return;
+  await pause();
+  return drain(updateId);
+};
+
+const sendInBackground = (updateId: number) =>
+  void queueUpdate(updateId)
+    .then(() => drain(updateId))
+    .catch((err) => log.error({ err: String(err), update_id: updateId }, "could not send update emails"));
+
 export const announce = async (updateId: number) => {
   try {
-    if (queueAvailable()) {
+    const queued = queueAvailable();
+    if (queued) {
       await enqueue("update.posted", { update_id: updateId }, `update-${updateId}`);
       return;
     }
   } catch (err) {
     log.warn({ err: String(err), update_id: updateId }, "queue refused the event; sending in the background");
   }
-  void (async () => {
-    await queueUpdate(updateId);
-    while ((await sendBatch(updateId)) > 0) await new Promise((r) => setTimeout(r, 1000));
-  })().catch((err) => log.error({ err: String(err), update_id: updateId }, "could not send update emails"));
+  sendInBackground(updateId);
 };

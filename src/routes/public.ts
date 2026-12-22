@@ -1,19 +1,22 @@
+//purity:shell
 import type { Context, Hono } from "hono";
 import { html } from "hono/html";
 import { demoOn } from "../demo.js";
 import { atom, badge, statusJson, summaryJson } from "../feeds.js";
 import { loadPage } from "../load.js";
-import { cleanEmail, localDate, zonedTime, type Component, type Shown } from "../model.js";
+import { cleanEmail, zonedTime, type Component, type Shown } from "../model.js";
+import { cacheControl, confirmationNotice, inFeed, manageLink, monthLinks, monthOf, monthShown, shiftMonth, startedBy } from "../publicpages.js";
 import { sendConfirmation } from "../notify.js";
 import * as store from "../store.js";
 import { historyPage, incidentPage, statusPage, subscribePage, tokenPage } from "../views/public.js";
 import { icon } from "../views/icons.js";
-import { flash, form, idParam, notFound, render, text, who } from "../web.js";
-import { canPost, log, publicUrl } from "../whisk.js";
+import { flash, form, idParam, text } from "../http.js";
+import { canPost } from "../identity.js";
+import { notFound, render, who } from "../web.js";
+import { log, publicUrl } from "../whisk.js";
 
 const cacheFor = (c: Context, seconds: number) => {
-  const id = who(c);
-  c.header("Cache-Control", id.audience === "anonymous" && !demoOn() ? `public, max-age=${seconds}` : "private, no-store");
+  c.header("Cache-Control", cacheControl(who(c).audience, demoOn, seconds));
 };
 
 const demoCard = html`<form class="card demo-card" method="post" action="/demo/start" data-challenge>
@@ -21,12 +24,14 @@ const demoCard = html`<form class="card demo-card" method="post" action="/demo/s
   <button class="btn primary" type="submit">${icon.right} Look around</button>
 </form>`;
 
+const cardFor = (demo: boolean, staff: boolean) => (demo && !staff ? demoCard : undefined);
+
 export const publicRoutes = (app: Hono) => {
   app.get("/", async (c) => {
     const p = await loadPage();
-    const id = who(c);
+    const staff = canPost(who(c));
     cacheFor(c, 15);
-    return render(c, p.s.name, statusPage({ ...p, flash: flash(c), demoCard: demoOn() && !canPost(id) ? demoCard : undefined }), { s: p.s });
+    return render(c, p.s.name, statusPage({ ...p, flash: flash(c), demoCard: cardFor(demoOn, staff) }), { s: p.s });
   });
 
   app.get("/incidents/:id", async (c) => {
@@ -45,7 +50,7 @@ export const publicRoutes = (app: Hono) => {
         updates,
         names: new Map(comps.map((x) => [x.id, x.name])),
         shown: (x: Component): Shown => x.status,
-        manage: canPost(who(c)) ? `/admin/incidents/${i.id}` : undefined,
+        manage: manageLink(canPost(who(c)), i.id),
       }),
       { s },
     );
@@ -54,19 +59,13 @@ export const publicRoutes = (app: Hono) => {
   const history = async (c: Context, month?: string) => {
     const s = await store.settings();
     const now = new Date();
-    const thisMonth = localDate(now, s.time_zone).slice(0, 7);
-    const m = month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= thisMonth ? month : thisMonth;
-    const shift = (n: number) => {
-      const [y, mo] = m.split("-").map(Number);
-      const d = new Date(Date.UTC(y, mo - 1 + n, 1));
-      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-    };
+    const { month: m, thisMonth } = monthShown(month, now, s.time_zone);
     const from = zonedTime(`${m}-01`, "00:00", s.time_zone);
-    const to = zonedTime(`${shift(1)}-01`, "00:00", s.time_zone);
+    const to = zonedTime(`${shiftMonth(m, 1)}-01`, "00:00", s.time_zone);
     const [incidents, first, comps] = await Promise.all([store.incidentsBetween(from, to), store.firstIncidentAt(), store.components()]);
-    const visible = incidents.filter((i) => (i.starts_at ?? i.created_at) <= now);
+    const visible = startedBy(incidents, now);
     const updates = await store.updatesFor(visible.map((i) => i.id));
-    const firstMonth = first ? localDate(first, s.time_zone).slice(0, 7) : thisMonth;
+    const firstMonth = monthOf(first ?? now, s.time_zone);
     cacheFor(c, 60);
     return render(
       c,
@@ -79,8 +78,7 @@ export const publicRoutes = (app: Hono) => {
         updates,
         names: new Map(comps.map((x) => [x.id, x.name])),
         shown: (x: Component): Shown => x.status,
-        prev: shift(-1) >= firstMonth ? shift(-1) : undefined,
-        next: m < thisMonth ? shift(1) : undefined,
+        ...monthLinks(m, thisMonth, firstMonth),
       }),
       { s },
     );
@@ -100,7 +98,7 @@ export const publicRoutes = (app: Hono) => {
     if (sub.confirmed_at) return render(c, "Subscribe", subscribePage(s, { done: "You're already subscribed." }), { s });
     try {
       const sent = await sendConfirmation(sub);
-      return render(c, "Subscribe", subscribePage(s, { done: sent === "demo" ? "Demo: confirmation email recorded, not sent." : "Check your email to confirm." }), { s });
+      return render(c, "Subscribe", subscribePage(s, { done: confirmationNotice(sent) }), { s });
     } catch (err) {
       log.warn({ err: String(err) }, "confirmation email failed");
       return render(c, "Subscribe", subscribePage(s, { error: "The confirmation email could not be sent. Try again shortly.", email }), { status: 502, s });
@@ -134,7 +132,7 @@ export const publicRoutes = (app: Hono) => {
   app.get("/feed.atom", async (c) => {
     const p = await loadPage();
     c.header("Cache-Control", "public, max-age=60");
-    return c.body(atom(p.s, publicUrl(), p.incidents.filter((i) => (i.starts_at ?? i.created_at) <= p.now || i.kind === "maintenance"), p.updates, p.now), 200, {
+    return c.body(atom(p.s, publicUrl(), inFeed(p.incidents, p.now), p.updates, p.now), 200, {
       "content-type": "application/atom+xml; charset=utf-8",
     });
   });
@@ -145,12 +143,13 @@ export const publicRoutes = (app: Hono) => {
     return c.body(badge(p.overall), 200, { "content-type": "image/svg+xml" });
   });
 
-  const json = async (c: Context, shape: "status" | "summary") => {
+  const shapes = { status: statusJson, summary: summaryJson };
+  const json = async (c: Context, shape: keyof typeof shapes) => {
     const p = await loadPage();
     c.header("Cache-Control", "public, max-age=30");
     c.header("Access-Control-Allow-Origin", "*");
     const data = { ...p, base: publicUrl() };
-    return c.json(shape === "status" ? statusJson(data) : summaryJson(data));
+    return c.json(shapes[shape](data));
   };
   app.get("/api/v2/status.json", (c) => json(c, "status"));
   app.get("/api/v2/summary.json", (c) => json(c, "summary"));

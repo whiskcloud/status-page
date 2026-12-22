@@ -106,7 +106,7 @@ export const overall = (shown: readonly Shown[]): Shown => worst(shown, "operati
 export type Section = Readonly<{ group: Group | null; components: readonly Component[] }>;
 
 export const sections = (groups: readonly Group[], components: readonly Component[]): readonly Section[] => {
-  const byPos = <T extends { position: number; id: number }>(xs: readonly T[]) => [...xs].sort((a, b) => a.position - b.position || a.id - b.id);
+  const byPos = <T extends { position: number; id: number }>(xs: readonly T[]) => xs.toSorted((a, b) => a.position - b.position || a.id - b.id);
   const loose = byPos(components.filter((c) => c.group_id === null || !groups.some((g) => g.id === c.group_id)));
   return [
     ...loose.map((c) => ({ group: null, components: [c] })),
@@ -164,7 +164,7 @@ const downWeight: Readonly<Record<Status, number>> = { operational: 0, degraded:
 type Span = Readonly<{ status: Status; from: number; to: number }>;
 
 const spans = (created: Date, changes: readonly Change[], now: Date): readonly Span[] => {
-  const points = [{ status: "operational" as Status, at: created }, ...[...changes].filter((c) => c.at >= created).sort((a, b) => a.at.getTime() - b.at.getTime())];
+  const points = [{ status: "operational" as Status, at: created }, ...changes.filter((c) => c.at >= created).toSorted((a, b) => a.at.getTime() - b.at.getTime())];
   return points.map((p, i) => ({ status: p.status, from: p.at.getTime(), to: i + 1 < points.length ? points[i + 1].at.getTime() : now.getTime() })).filter((s) => s.to > s.from);
 };
 

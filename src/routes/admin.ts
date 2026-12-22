@@ -1,34 +1,41 @@
+//purity:shell
 import type { Context, Hono } from "hono";
+import { allowedHosts, editedComponents, editedWindow, isLogoType, kindFrom, knownGroup, moveDirection, newIncidentTitle, notifyKept, pageNumber, settingsFrom, siblingsOf, statusFor, subscribersCsv, uploadsBlocked, zoneChoices } from "../adminforms.js";
 import { runChecks } from "../checks.js";
 import { demoOn } from "../demo.js";
-import { changedStatuses, newIncident, newUpdate, windowFrom } from "../forms.js";
+import { changedStatuses, newIncident, newUpdate } from "../forms.js";
+import { flash, form, idParam, posInt, text } from "../http.js";
+import { canAdmin, canPost } from "../identity.js";
 import { loadPage } from "../load.js";
-import { cleanEmail, cleanUrl, isColor, isTimeZone, isOpen, move, sections } from "../model.js";
-import { DEMO_HOSTS, monitorFrom } from "../monitor.js";
+import { isOpen, move, sections } from "../model.js";
+import { monitorFrom } from "../monitor.js";
 import { announce } from "../notify.js";
 import * as store from "../store.js";
 import { componentsPage, incidentList, manageIncident, newIncidentPage, overview, settingsPage, subscribersPage } from "../views/admin.js";
 import { message } from "../views/public.js";
-import { flash, form, idParam, notFound, posInt, render, text, who } from "../web.js";
-import { canAdmin, canPost, localOnly, publicUrl, whiskApi } from "../whisk.js";
+import { notFound, render, who } from "../web.js";
+import { localOnly, publicUrl, whiskApi } from "../whisk.js";
 
 const PAGE = 50;
 
 const forbidden = (c: Context, what = "This page") => render(c, "Not allowed", message(`${what} is for the business's owners and admins`), { status: 403, staff: true });
 const authorName = (c: Context) => who(c).name || who(c).email || "staff";
-const page = (c: Context) => Math.max(1, Math.min(10_000, posInt(c.req.query("page")) || 1));
+const page = (c: Context) => pageNumber(posInt(c.req.query("page")));
 
 export const adminRoutes = (app: Hono) => {
   app.use("/admin/*", async (c, next) => {
-    if (!canPost(who(c))) return render(c, "Not allowed", message("This page is for the business's team"), { status: 403 });
+    const staff = canPost(who(c));
+    if (!staff) return render(c, "Not allowed", message("This page is for the business's team"), { status: 403 });
     await next();
   });
   app.use("/admin", async (c, next) => {
-    if (!canPost(who(c))) return render(c, "Not allowed", message("This page is for the business's team"), { status: 403 });
+    const staff = canPost(who(c));
+    if (!staff) return render(c, "Not allowed", message("This page is for the business's team"), { status: 403 });
     await next();
   });
   const adminOnly = async (c: Context, next: () => Promise<void>) => {
-    if (!canAdmin(who(c))) return forbidden(c);
+    const admin = canAdmin(who(c));
+    if (!admin) return forbidden(c);
     await next();
   };
   for (const p of ["/admin/subscribers", "/admin/subscribers/*", "/admin/subscribers.csv", "/admin/settings", "/admin/settings/*", "/admin/keys", "/admin/keys/*"]) app.use(p, adminOnly);
@@ -57,16 +64,16 @@ export const adminRoutes = (app: Hono) => {
     );
   });
 
-  const kindOf = (c: Context) => (c.req.query("kind") === "maintenance" ? "maintenance" : "incident");
+  const kindOf = (c: Context) => kindFrom(c.req.query("kind"));
 
   const newForm = async (c: Context, v: Record<string, unknown>, error?: string) => {
     const [s, groups, comps, counts] = await Promise.all([store.settings(), store.groups(), store.components(), store.subscriberCounts()]);
     const kind = kindOf(c);
     return render(
       c,
-      kind === "maintenance" ? "Schedule maintenance" : "New incident",
+      newIncidentTitle(kind),
       newIncidentPage({ s, now: new Date(), admin: canAdmin(who(c)), kind, sections: sections(groups, comps), subscribers: counts.confirmed, error, v }),
-      { staff: true, s, status: error ? 400 : 200 },
+      { staff: true, s, status: statusFor(error) },
     );
   };
   app.get("/admin/incidents/new", (c) => newForm(c, {}));
@@ -74,7 +81,7 @@ export const adminRoutes = (app: Hono) => {
     const b = await form(c);
     const [s, comps] = await Promise.all([store.settings(), store.components()]);
     const r = newIncident(b, kindOf(c), comps, s.time_zone, new Date());
-    if (!r.ok) return newForm(c, { ...b, notify: b.notify === "on" ? "on" : "off" }, r.error);
+    if (!r.ok) return newForm(c, { ...b, notify: notifyKept(b.notify) }, r.error);
     const { id, update_id } = await store.createIncident({ ...r.value, author: authorName(c) });
     if (r.value.notify) await announce(update_id);
     return c.redirect(`/admin/incidents/${id}?ok=created`, 303);
@@ -101,7 +108,7 @@ export const adminRoutes = (app: Hono) => {
         comps,
         subscribers: counts.confirmed,
       }),
-      { staff: true, s, status: error ? 400 : 200 },
+      { staff: true, s, status: statusFor(error) },
     );
   };
   app.get("/admin/incidents/:id", (c) => manage(c, idParam(c)));
@@ -125,17 +132,17 @@ export const adminRoutes = (app: Hono) => {
     const title = text(b.title, 200);
     if (!title) return manage(c, i.id, "Give it a title.");
     const comps = await store.components();
-    const known = new Set(comps.map((x) => x.id));
-    const component_ids = [...new Set((Array.isArray(b.component) ? b.component : b.component ? [b.component] : []).map(Number))].filter((x) => known.has(x));
+    const component_ids = editedComponents(b.component, comps);
     const s = await store.settings();
-    const w = i.kind === "maintenance" ? windowFrom(b, s.time_zone) : undefined;
-    if (w && !w.ok) return manage(c, i.id, w.error);
-    await store.editIncident(i.id, { title, component_ids, starts_at: w?.ok ? w.value.starts_at : i.starts_at, ends_at: w?.ok ? w.value.ends_at : i.ends_at });
+    const w = editedWindow(i, b, s.time_zone);
+    if (!w.ok) return manage(c, i.id, w.error);
+    await store.editIncident(i.id, { title, component_ids, ...w.value });
     return c.redirect(`/admin/incidents/${i.id}?ok=saved`, 303);
   });
 
   app.post("/admin/incidents/:id/delete", async (c) => {
-    if (!canAdmin(who(c))) return forbidden(c, "Deleting");
+    const admin = canAdmin(who(c));
+    if (!admin) return forbidden(c, "Deleting");
     const i = await store.incidentById(idParam(c));
     if (i) await store.deleteIncident(i.id);
     return c.redirect("/admin/incidents?ok=deleted", 303);
@@ -165,14 +172,14 @@ export const adminRoutes = (app: Hono) => {
     });
     return render(c, "Components", body, {
       staff: true,
-      status: error ? 400 : 200,
+      status: statusFor(error),
     });
   };
   app.get("/admin/components", (c) => componentsView(c));
 
   const groupIdFrom = async (v: unknown) => {
     const id = posInt(v);
-    return id && (await store.groups()).some((g) => g.id === id) ? id : null;
+    return id ? knownGroup(await store.groups(), id) : null;
   };
 
   app.post("/admin/components", async (c) => {
@@ -199,8 +206,8 @@ export const adminRoutes = (app: Hono) => {
   app.post("/admin/components/:id/move", async (c) => {
     const comp = await store.componentById(idParam(c));
     if (!comp) return notFound(c);
-    const dir = (await form(c)).dir === "up" ? -1 : 1;
-    const sibs = (await store.components()).filter((x) => x.group_id === comp.group_id).map((x) => x.id);
+    const dir = moveDirection((await form(c)).dir);
+    const sibs = siblingsOf(await store.components(), comp);
     await store.reorder("components", move(sibs, comp.id, dir));
     return c.redirect("/admin/components", 303);
   });
@@ -208,7 +215,7 @@ export const adminRoutes = (app: Hono) => {
   app.post("/admin/components/:id/monitor", async (c) => {
     const comp = await store.componentById(idParam(c));
     if (!comp) return notFound(c);
-    const r = monitorFrom(await form(c), demoOn() ? DEMO_HOSTS : undefined);
+    const r = monitorFrom(await form(c), allowedHosts(demoOn));
     if (!r.ok) return componentsView(c, r.error);
     await store.saveMonitor(comp.id, r.value);
     if (!r.value.paused) await runChecks(comp.id);
@@ -248,7 +255,7 @@ export const adminRoutes = (app: Hono) => {
   app.post("/admin/groups/:id/move", async (c) => {
     const id = await groupIdFrom(idParam(c));
     if (!id) return notFound(c);
-    const dir = (await form(c)).dir === "up" ? -1 : 1;
+    const dir = moveDirection((await form(c)).dir);
     await store.reorder("component_groups", move((await store.groups()).map((g) => g.id), id, dir));
     return c.redirect("/admin/components", 303);
   });
@@ -256,7 +263,7 @@ export const adminRoutes = (app: Hono) => {
   app.get("/admin/subscribers", async (c) => {
     const n = page(c);
     const [s, counts, list, emails] = await Promise.all([store.settings(), store.subscriberCounts(), store.subscriberList(PAGE + 1, (n - 1) * PAGE), store.recentEmails(12)]);
-    return render(c, "Subscribers", subscribersPage({ s, now: new Date(), flash: flash(c), counts, list: list.slice(0, PAGE), emails, page: n, more: list.length > PAGE, demo: demoOn() }), {
+    return render(c, "Subscribers", subscribersPage({ s, now: new Date(), flash: flash(c), counts, list: list.slice(0, PAGE), emails, page: n, more: list.length > PAGE, demo: demoOn }), {
       staff: true,
       s,
     });
@@ -267,11 +274,9 @@ export const adminRoutes = (app: Hono) => {
     return c.redirect("/admin/subscribers?ok=removed", 303);
   });
   app.get("/admin/subscribers.csv", async (c) => {
-    if (demoOn()) return c.text("Not available in the demo.", 403);
+    if (demoOn) return c.text("Not available in the demo.", 403);
     const rows = await store.allConfirmed();
-    const cell = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""');
-    const body = ["email,confirmed_at", ...rows.map((r) => `"${cell(r.email)}","${r.confirmed_at.toISOString()}"`)].join("\r\n");
-    return c.body(`${body}\r\n`, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="subscribers.csv"' });
+    return c.body(subscribersCsv(rows), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="subscribers.csv"' });
   });
 
   const zones = Intl.supportedValuesOf("timeZone");
@@ -280,8 +285,8 @@ export const adminRoutes = (app: Hono) => {
     return render(
       c,
       "Settings",
-      settingsPage({ s, keys, zones: zones.includes(s.time_zone) ? zones : [s.time_zone, ...zones], demo: demoOn(), uploads: !localOnly() && !demoOn(), base: publicUrl(), now: new Date(), flash: flash(c), ...extra }),
-      { staff: true, s, status: extra.error ? 400 : 200 },
+      settingsPage({ s, keys, zones: zoneChoices(zones, s.time_zone), demo: demoOn, uploads: !uploadsBlocked(demoOn, localOnly()), base: publicUrl(), now: new Date(), flash: flash(c), ...extra }),
+      { staff: true, s, status: statusFor(extra.error) },
     );
   };
   app.get("/admin/settings", (c) => settingsView(c));
@@ -289,26 +294,16 @@ export const adminRoutes = (app: Hono) => {
     const b = await form(c);
     const name = text(b.name, 80);
     if (!name) return settingsView(c, { error: "Give the page a name." });
-    const tz = text(b.time_zone, 64);
-    const from = text(b.email_from, 254);
-    const logo = text(b.logo_upload, 64);
-    const support = text(b.support_url, 500);
-    await store.saveSettings({
-      name,
-      accent: isColor(b.accent) ? b.accent.toLowerCase() : "#2f5d8a",
-      website_url: cleanUrl(b.website_url),
-      support_url: support.startsWith("mailto:") && cleanEmail(support.slice(7)) ? support : cleanUrl(support),
-      time_zone: isTimeZone(tz) ? tz : "UTC",
-      logo_upload: /^[A-Za-z0-9_-]{1,64}$/.test(logo) ? logo : null,
-      ...(demoOn() ? {} : { email_from: from ? (cleanEmail(from) ?? "") : "" }),
-    });
+    await store.saveSettings(settingsFrom(b, name, demoOn));
     return c.redirect("/admin/settings?ok=saved", 303);
   });
 
   app.post("/admin/settings/logo", async (c) => {
-    if (demoOn() || localOnly()) return c.json({ error: { code: "UPLOADS_OFF", message: "Uploads are off here.", fix: "Deploy the app to Whisk." } }, 400);
+    const blocked = uploadsBlocked(demoOn, localOnly());
+    if (blocked) return c.json({ error: { code: "UPLOADS_OFF", message: "Uploads are off here.", fix: "Deploy the app to Whisk." } }, 400);
     const type = c.req.query("type") ?? "";
-    if (!["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(type)) return c.json({ error: { code: "NOT_AN_IMAGE", message: "The logo must be a PNG, JPEG, WebP or SVG.", fix: "Pick another file." } }, 400);
+    const image = isLogoType(type);
+    if (!image) return c.json({ error: { code: "NOT_AN_IMAGE", message: "The logo must be a PNG, JPEG, WebP or SVG.", fix: "Pick another file." } }, 400);
     const up = await whiskApi<{ id: string; url: string; fields: Record<string, string> }>("/uploads", { filename: "logo", content_type: type, max_bytes: 2_000_000, visibility: "public" });
     return c.json({ id: up.id, url: up.url, fields: up.fields });
   });

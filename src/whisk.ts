@@ -1,3 +1,4 @@
+//purity:shell
 import { Inngest } from "inngest";
 import pino from "pino";
 
@@ -9,37 +10,22 @@ export const env = (name: string, fallback?: string): string => {
 
 export const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { app: process.env.WHISK_APP_NAME } });
 
-export type Identity = Readonly<{
-  audience: "anonymous" | "team" | "customer" | "service";
-  userId?: string;
-  email?: string;
-  name?: string;
-  groups: readonly string[];
-  roles: readonly string[];
-  requestId: string;
-}>;
-
-const list = (v: string | undefined) => (v ?? "").split(",").filter(Boolean);
-
-export const identity = (h: (name: string) => string | undefined): Identity => ({
-  audience: (h("x-whisk-audience") as Identity["audience"]) ?? "anonymous",
-  userId: h("x-whisk-user-id"),
-  email: h("x-whisk-email"),
-  name: h("x-whisk-name"),
-  groups: list(h("x-whisk-groups")),
-  roles: list(h("x-whisk-roles")),
-  requestId: h("x-whisk-request-id") ?? "",
-});
-
-export const canPost = (id: Identity) => id.audience === "team";
-export const canAdmin = (id: Identity) => canPost(id) && (id.roles.includes("owner") || id.roles.includes("admin") || id.groups.includes("status-admins"));
-
 const appApi = (path: string) => env("WHISK_QUEUE_URL").replace(/\/events$/, "") + path;
 
 export type ApiError = { code: string; message: string; fix?: string };
 
+class WhiskError extends Error {
+  constructor(
+    message: string,
+    readonly api?: ApiError,
+  ) {
+    super(message);
+  }
+}
+
 export const whiskApi = async <T>(path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> => {
-  if (localOnly()) return (await localApi(path, body, method)) as T;
+  const local = localOnly();
+  if (local) return (await localApi(path, body, method)) as T;
   const res = await fetch(appApi(path), {
     method,
     signal: AbortSignal.timeout(15_000),
@@ -47,7 +33,7 @@ export const whiskApi = async <T>(path: string, body?: unknown, method = body ==
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = (await res.json().catch(() => ({}))) as { error?: ApiError };
-  if (!res.ok) throw Object.assign(new Error(json.error?.message ?? `Whisk API ${res.status}`), { api: json.error });
+  if (!res.ok) throw new WhiskError(json.error?.message ?? `Whisk API ${res.status}`, json.error);
   return json as T;
 };
 
@@ -77,11 +63,14 @@ export const publicUrl = () => (process.env.WHISK_PUBLIC_URL ?? `http://localhos
 
 export const localOnly = () => !process.env.WHISK_QUEUE_URL;
 
+const isEmailSend = (path: string) => path === "/email/send";
+
 const localApi = async (path: string, body: unknown, method: string): Promise<unknown> => {
-  if (path === "/email/send") {
+  const email = isEmailSend(path);
+  if (email) {
     const b = (body ?? {}) as { to?: string; subject?: string };
     log.info({ to: b.to, subject: b.subject }, "local run: email not sent");
     return { id: "local" };
   }
-  throw Object.assign(new Error(`${method} ${path} needs Whisk`), { api: { code: "LOCAL_RUN", message: "This needs the app running on Whisk.", fix: "Deploy it with whisk deploy." } });
+  throw new WhiskError(`${method} ${path} needs Whisk`, { code: "LOCAL_RUN", message: "This needs the app running on Whisk.", fix: "Deploy it with whisk deploy." });
 };

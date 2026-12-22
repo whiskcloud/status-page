@@ -1,4 +1,4 @@
-import type { Kind, State, Status } from "./model.js";
+import { maintenanceState, type Kind, type State, type Status } from "./model.js";
 
 export type SampleComponent = Readonly<{ key: string; name: string; description: string; group: string | null }>;
 export type SampleUpdate = Readonly<{ state: State; body: string; minutes: number }>;
@@ -174,6 +174,25 @@ export const impliedChanges = (i: SampleIncident, now: Date): readonly Readonly<
     { key, status: i.impact, at: i.start },
     ...(end ? [{ key, status: "operational" as Status, at: new Date(i.start.getTime() + end.minutes * 60_000) }] : []),
   ]).filter((c) => c.at <= now);
+};
+
+export const hasRows = (n: number) => Number(n) > 0;
+
+export const incidentAsOf = (i: SampleIncident, now: Date) => {
+  const minutes = (m: number) => new Date(i.start.getTime() + m * 60_000);
+  const shown = i.updates.filter((u) => minutes(u.minutes) <= now);
+  const last = shown.at(-1);
+  const starts_at = i.kind === "maintenance" ? i.start : null;
+  const ends_at = i.kind === "maintenance" ? minutes(i.minutes ?? 60) : null;
+  const done = last?.state === "resolved" || last?.state === "completed";
+  return {
+    state: i.kind === "maintenance" ? maintenanceState({ starts_at: i.start, ends_at, resolved_at: null }, now) : (last?.state ?? "investigating"),
+    starts_at,
+    ends_at,
+    resolved_at: done && last ? minutes(last.minutes) : null,
+    created_at: minutes(Math.min(0, ...i.updates.map((u) => u.minutes))),
+    updates: shown.map((u) => ({ state: u.state, body: u.body, at: minutes(u.minutes) })),
+  };
 };
 
 export const sampleChecks = (now: Date, seed: number): readonly SampleCheck[] =>

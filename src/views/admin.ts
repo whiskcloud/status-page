@@ -238,7 +238,7 @@ const monitorClass = { up: "s-operational", slow: "s-degraded", down: "s-major" 
 
 const checkBars = (cs: readonly Check[]) => {
   const top = Math.max(500, ...cs.map((c) => c.ms ?? 0));
-  return html`<div class="checks" aria-hidden="true">${[...cs].reverse().map(
+  return html`<div class="checks" aria-hidden="true">${cs.toReversed().map(
     (c) => html`<i class="${c.ok ? "s-operational" : "s-major"}" style="height:${c.ok && c.ms !== null ? Math.max(12, Math.round((c.ms / top) * 100)) : 100}%"></i>`,
   )}</div>`;
 };

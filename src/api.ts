@@ -1,6 +1,8 @@
+//purity:shell
 import { Hono, type Context } from "hono";
 import { newIncident, newUpdate } from "./forms.js";
-import { currentState, isStatus, keyFrom, statusLabel, type Component, type Incident } from "./model.js";
+import { apiKeyFrom, componentJson, endpoints, formFieldsFrom, incidentJson, statusFrom } from "./apijson.js";
+import { keyFrom } from "./model.js";
 import { announce } from "./notify.js";
 import * as store from "./store.js";
 
@@ -10,51 +12,17 @@ export const api = new Hono<Env>();
 const err = (c: Context, status: 400 | 401 | 404, code: string, message: string, fix: string) => c.json({ error: { code, message, fix } }, status);
 
 api.use("*", async (c, next) => {
-  const key = keyFrom((n) => c.req.header(n), c.req.query("token"));
-  const found = key.startsWith("sp_") ? await store.keyFor(key) : undefined;
+  const key = apiKeyFrom(keyFrom((n) => c.req.header(n), c.req.query("token")));
+  const found = key ? await store.keyFor(key) : undefined;
   if (!found) return err(c, 401, "KEY_REQUIRED", "This needs an API key.", "Make one under Manage > Settings > API keys and send it as Authorization: Bearer <key>.");
   c.set("key", found.name);
   c.header("Cache-Control", "no-store");
   await next();
 });
 
-const componentJson = (c: Component) => ({ id: c.id, name: c.name, description: c.description, group_id: c.group_id, status: c.status, status_label: statusLabel[c.status] });
-const incidentJson = (i: Incident, now: Date) => ({
-  id: i.id,
-  kind: i.kind,
-  title: i.title,
-  state: currentState(i, now),
-  impact: i.impact,
-  component_ids: i.component_ids,
-  starts_at: i.starts_at,
-  ends_at: i.ends_at,
-  resolved_at: i.resolved_at,
-  created_at: i.created_at,
-});
+const fields = async (c: Context) => formFieldsFrom((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
 
-const fields = async (c: Context) => {
-  const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const ids = Array.isArray(b.component_ids) ? b.component_ids.map(Number) : [];
-  const status = isStatus(b.status) ? b.status : undefined;
-  return {
-    ...b,
-    component: ids.map(String),
-    notify: b.notify === false ? "off" : "on",
-    ...Object.fromEntries(ids.map((id) => [`status_${id}`, status ?? (isStatus((b.statuses as Record<string, unknown> | undefined)?.[id]) ? (b.statuses as Record<string, unknown>)[id] : undefined)])),
-  };
-};
-
-api.get("/", (c) =>
-  c.json({
-    endpoints: [
-      "GET /api/v1/components",
-      "PUT /api/v1/components/:id {status: operational|degraded|partial|major}",
-      "GET /api/v1/incidents",
-      "POST /api/v1/incidents {title, body, state?, component_ids?, status?, notify?}",
-      "POST /api/v1/incidents/:id/updates {state, body, status?, notify?}",
-    ],
-  }),
-);
+api.get("/", (c) => c.json(endpoints));
 
 api.get("/components", async (c) => c.json({ components: (await store.components()).map(componentJson) }));
 
@@ -62,9 +30,10 @@ api.put("/components/:id", async (c) => {
   const comp = await store.componentById(Number(c.req.param("id")) || 0);
   if (!comp) return err(c, 404, "NOT_FOUND", "There is no such component.", "GET /api/v1/components lists them.");
   const b = (await c.req.json().catch(() => ({}))) as { status?: unknown };
-  if (!isStatus(b.status)) return err(c, 400, "INVALID_STATUS", "status must be operational, degraded, partial or major.", "Send {\"status\": \"major\"}.");
-  await store.sql.begin((tx) => store.setStatuses(tx, new Map([[comp.id, b.status as never]])));
-  return c.json({ component: componentJson({ ...comp, status: b.status }) });
+  const status = statusFrom(b);
+  if (!status) return err(c, 400, "INVALID_STATUS", "status must be operational, degraded, partial or major.", "Send {\"status\": \"major\"}.");
+  await store.sql.begin((tx) => store.setStatuses(tx, new Map([[comp.id, status]])));
+  return c.json({ component: componentJson({ ...comp, status }) });
 });
 
 api.get("/incidents", async (c) => {

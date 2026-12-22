@@ -6,9 +6,9 @@ export type Mail = Readonly<{ to: string; subject: string; html: string; text: s
 
 type Body = Readonly<{ to: string; subject: string; kicker?: string; title: string; lines: readonly string[]; button?: { href: string; label: string }; footer: readonly string[] }>;
 
-const compose = async (s: Settings, b: Body): Promise<Mail> => {
+const compose = (s: Settings, b: Body): Promise<Mail> => {
   const accent = isColor(s.accent) ? s.accent : "#2f5d8a";
-  const page = await html`<!doctype html><html><body style="margin:0;background:#f5f5f2;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#18181b">
+  const page = html`<!doctype html><html><body style="margin:0;background:#f5f5f2;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#18181b">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:14px;border:1px solid #e4e4e0">
 <tr><td style="padding:26px 28px 6px;font-weight:700;font-size:15px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${raw(accent)};margin-right:8px"></span>${s.name}</td></tr>
@@ -23,7 +23,12 @@ ${b.button ? html`<p style="margin:22px 0 4px"><a href="${b.button.href}" style=
   const text = [b.kicker ?? "", b.title, "", ...b.lines.flatMap((l) => [l, ""]), ...(b.button ? [`${b.button.label}: ${b.button.href}`, ""] : []), ...b.footer]
     .join("\n")
     .trim();
-  return { to: b.to, subject: b.subject, html: page.toString(), text: `${text}\n` };
+  return Promise.resolve(page).then((rendered) => ({ to: b.to, subject: b.subject, html: rendered.toString(), text: `${text}\n` }));
+};
+
+export const fromHeader = (s: Settings) => {
+  const name = s.name.replace(/["\\\r\n]/g, "");
+  return s.email_from ? `"${name} status" <${s.email_from}>` : `"${name} status" <status@whisk.page>`;
 };
 
 export const confirmEmail = (s: Settings, p: { to: string; link: string }) =>

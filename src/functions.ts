@@ -1,6 +1,8 @@
+//purity:shell
 import { runChecks } from "./checks.js";
 import { demoFunctions } from "./demo.js";
-import { BATCH, queueUpdate, sendBatch } from "./notify.js";
+import { fullBatch } from "./batches.js";
+import { queueUpdate, sendBatch } from "./notify.js";
 import * as store from "./store.js";
 import { inngest } from "./whisk.js";
 
@@ -9,10 +11,14 @@ export const notifySubscribers = inngest.createFunction(
   async ({ event, step }) => {
     const id = Number(event.data.update_id);
     await step.run("queue", () => queueUpdate(id));
-    for (let sent = BATCH; sent === BATCH; ) {
-      sent = await step.run("send-batch", () => sendBatch(id));
-      if (sent === BATCH) await step.sleep("pace", "30s");
-    }
+    const sendRest = async (): Promise<void> => {
+      const sent = await step.run("send-batch", () => sendBatch(id));
+      const more = fullBatch(sent);
+      if (!more) return;
+      await step.sleep("pace", "30s");
+      return sendRest();
+    };
+    await sendRest();
   },
 );
 

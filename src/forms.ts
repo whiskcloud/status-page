@@ -24,7 +24,7 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const pickedComponents = (b: Body, comps: readonly Pick<Component, "id">[]) => {
   const known = new Set(comps.map((c) => c.id));
-  return [...new Set(list(b.component).map(Number))].filter((id) => known.has(id)).sort((a, z) => a - z);
+  return [...new Set(list(b.component).map(Number))].filter((id) => known.has(id)).toSorted((a, z) => a - z);
 };
 
 export const pickedStatuses = (b: Body, ids: readonly number[], resolving: boolean): ReadonlyMap<number, Status> =>
