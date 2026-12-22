@@ -11,8 +11,8 @@ import { adminRoutes } from "./routes/admin.js";
 import { publicRoutes } from "./routes/public.js";
 import { js } from "./views/scripts.js";
 import { css } from "./views/styles.js";
-import { errorPage, fontName, internalError, isApiPath, noEndpoint, reference } from "./http.js";
-import { notFound, who } from "./web.js";
+import { errorPage, fontName, forceAfterMs, internalError, isApiPath, noEndpoint, reference } from "./http.js";
+import { notFound, on, who } from "./web.js";
 import { env, inngest, log } from "./whisk.js";
 
 if (process.env.SENTRY_DSN) {
@@ -62,8 +62,8 @@ app.on(["GET", "POST", "PUT"], "/.whisk/inngest", (c) => inngestHandler(c));
 
 app.route("/api/v1", api);
 demoRoutes(app);
-publicRoutes(app);
-adminRoutes(app);
+publicRoutes(app, on);
+adminRoutes(app, on);
 
 app.notFound((c) => {
   const api = isApiPath(c.req.path);
@@ -87,7 +87,7 @@ const shutdown = () => {
     await sql.end({ timeout: 5 });
     process.exit(0);
   });
-  setTimeout(() => process.exit(1), (Number(process.env.WHISK_STOP_GRACE ?? 28) - 2) * 1000).unref();
+  setTimeout(() => process.exit(1), forceAfterMs(process.env.WHISK_STOP_GRACE)).unref();
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

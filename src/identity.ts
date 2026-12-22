@@ -20,6 +20,7 @@ export const identity = (h: (name: string) => string | undefined): Identity => (
   requestId: h("x-whisk-request-id") ?? "",
 });
 
+export const authorName = (id: Identity) => id.name || id.email || "staff";
 export const canPost = (id: Identity) => id.audience === "team";
 export const canAdmin = (id: Identity) => canPost(id) && (id.roles.includes("owner") || id.roles.includes("admin") || id.groups.includes("status-admins"));
 
@@ -37,3 +38,5 @@ export const withGuest = (demo: boolean, id: Identity, hasCookie: boolean): Iden
   demo && id.audience !== "team" && hasCookie ? { ...GUEST, requestId: id.requestId } : id;
 
 export const isGuest = (demo: boolean, id: Identity) => demo && id.userId === GUEST.userId;
+
+export const hasGuestPass = (plain: string | undefined, secured: string | undefined) => plain === "1" || secured === "1";

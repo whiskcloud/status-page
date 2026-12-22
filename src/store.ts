@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { sql, type Tx } from "./db.js";
 import type { Check, Monitor, MonitorInput } from "./monitor.js";
-import { countsByStatus, grouped, incidentComponentRows, resolvedAt, sentAt } from "./rows.js";
+import { grouped, incidentComponentRows, resolvedAt, sentAt, totalsByUpdate } from "./rows.js";
 import { hashKey, type Change, type Component, type Group, type Incident, type Kind, type State, type Status, type Update } from "./model.js";
 
 export { sql };
@@ -207,7 +207,7 @@ export const markEmail = (id: number, status: string, error = "") =>
 export const emailTotals = async (updateIds: readonly number[]): Promise<ReadonlyMap<number, Readonly<Record<string, number>>>> => {
   if (!updateIds.length) return new Map();
   const rows = await sql<{ update_id: number; status: string; n: number }[]>`select update_id, status, count(*)::int as n from emails where update_id in ${sql(updateIds)} group by 1, 2`;
-  return new Map([...grouped(rows, (r) => r.update_id, (r) => r)].map(([id, mine]) => [id, countsByStatus(mine)]));
+  return totalsByUpdate(rows);
 };
 
 export const recentEmails = (limit: number) =>
@@ -240,6 +240,14 @@ export const saveMonitor = (componentId: number, m: MonitorInput) =>
     on conflict (component_id) do update set url = excluded.url, keyword = excluded.keyword, slow_ms = excluded.slow_ms,
       open_incidents = excluded.open_incidents, paused = excluded.paused,
       fails = case when monitors.url = excluded.url then monitors.fails else 0 end`;
+
+export const lockMonitor = async (tx: Tx, componentId: number) => (await tx<Monitor[]>`select ${monitorCols} from monitors where component_id = ${componentId} for update`)[0];
+
+export const insertCheck = (tx: Tx, componentId: number, at: Date, c: Pick<Check, "ok" | "ms" | "error">) =>
+  tx`insert into checks (component_id, at, ok, ms, error) values (${componentId}, ${at}, ${c.ok}, ${c.ms}, ${c.error})`;
+
+export const saveMonitorState = (tx: Tx, componentId: number, m: Pick<Monitor, "state" | "fails" | "since" | "checked_at" | "incident_id">) =>
+  tx`update monitors set state = ${m.state}, fails = ${m.fails}, since = ${m.since}, checked_at = ${m.checked_at}, incident_id = ${m.incident_id} where component_id = ${componentId}`;
 
 export const deleteMonitor = (componentId: number) => sql`delete from monitors where component_id = ${componentId}`;
 

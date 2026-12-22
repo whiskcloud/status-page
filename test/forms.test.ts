@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { logoUpload } from "../src/adminpages.js";
 import { changedStatuses, newIncident, newUpdate, windowFrom } from "../src/forms.js";
 import type { Incident } from "../src/model.js";
 
@@ -73,4 +74,15 @@ test("starting maintenance early moves its start", () => {
 test("only changed statuses are saved", () => {
   assert.deepEqual([...changedStatuses({ status_1: "operational", status_2: "operational", status_3: "major" }, comps)], [[2, "operational"]]);
   assert.deepEqual([...changedStatuses({ status_1: "nope" }, comps)], []);
+});
+
+test("a logo upload is refused off Whisk and for anything but an image", () => {
+  for (const [blocked, type, code] of [
+    [true, "image/png", "UPLOADS_OFF"],
+    [false, "text/html", "NOT_AN_IMAGE"],
+    [false, "image/png", undefined],
+  ] as const) {
+    const r = logoUpload(blocked, type);
+    assert.equal(r.ok ? undefined : r.error.code, code);
+  }
 });

@@ -1,6 +1,9 @@
 //purity:shell
 import { Inngest } from "inngest";
 import pino from "pino";
+import { apiFailure, apiRequest, localReply, methodFor, publicUrlFrom, queueReady, type ApiError } from "./whiskrules.js";
+
+export type { ApiError };
 
 export const env = (name: string, fallback?: string): string => {
   const v = process.env[name] ?? fallback;
@@ -12,8 +15,6 @@ export const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { app: p
 
 const appApi = (path: string) => env("WHISK_QUEUE_URL").replace(/\/events$/, "") + path;
 
-export type ApiError = { code: string; message: string; fix?: string };
-
 class WhiskError extends Error {
   constructor(
     message: string,
@@ -23,17 +24,15 @@ class WhiskError extends Error {
   }
 }
 
-export const whiskApi = async <T>(path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> => {
+export const whiskApi = async <T>(path: string, body?: unknown, method = methodFor(body)): Promise<T> => {
   const local = localOnly();
   if (local) return (await localApi(path, body, method)) as T;
-  const res = await fetch(appApi(path), {
-    method,
-    signal: AbortSignal.timeout(15_000),
-    headers: { "content-type": "application/json", authorization: `Bearer ${env("WHISK_SERVICE_TOKEN")}` },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const res = await fetch(appApi(path), { ...apiRequest(method, body, env("WHISK_SERVICE_TOKEN")), signal: AbortSignal.timeout(15_000) });
   const json = (await res.json().catch(() => ({}))) as { error?: ApiError };
-  if (!res.ok) throw new WhiskError(json.error?.message ?? `Whisk API ${res.status}`, json.error);
+  if (!res.ok) {
+    const failure = apiFailure(res.status, json);
+    throw new WhiskError(failure.message, failure.error);
+  }
   return json as T;
 };
 
@@ -46,8 +45,7 @@ export const inngest = new Inngest({
   logger: log,
 });
 
-export const isPreview = () => (process.env.WHISK_ENV ?? "").startsWith("preview:");
-export const queueAvailable = () => !!process.env.WHISK_QUEUE_URL && !!process.env.WHISK_SERVICE_TOKEN && !isPreview();
+export const queueAvailable = () => queueReady(process.env.WHISK_QUEUE_URL, process.env.WHISK_SERVICE_TOKEN, process.env.WHISK_ENV);
 
 export const enqueue = async (name: string, data: unknown, dedupeKey?: string): Promise<void> => {
   const res = await fetch(env("WHISK_QUEUE_URL"), {
@@ -59,18 +57,13 @@ export const enqueue = async (name: string, data: unknown, dedupeKey?: string): 
   if (!res.ok) throw new Error(`enqueue ${name}: ${res.status} ${await res.text()}`);
 };
 
-export const publicUrl = () => (process.env.WHISK_PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 8080}`).replace(/\/$/, "");
+export const publicUrl = () => publicUrlFrom(process.env.WHISK_PUBLIC_URL, process.env.PORT);
 
 export const localOnly = () => !process.env.WHISK_QUEUE_URL;
 
-const isEmailSend = (path: string) => path === "/email/send";
-
 const localApi = async (path: string, body: unknown, method: string): Promise<unknown> => {
-  const email = isEmailSend(path);
-  if (email) {
-    const b = (body ?? {}) as { to?: string; subject?: string };
-    log.info({ to: b.to, subject: b.subject }, "local run: email not sent");
-    return { id: "local" };
-  }
-  throw new WhiskError(`${method} ${path} needs Whisk`, { code: "LOCAL_RUN", message: "This needs the app running on Whisk.", fix: "Deploy it with whisk deploy." });
+  const reply = localReply(path, body, method);
+  if (!reply.ok) throw new WhiskError(reply.message, reply.error);
+  log.info(reply.unsent, "local run: email not sent");
+  return reply.value;
 };

@@ -8,3 +8,6 @@ export const resolvedAt = (state: string, now: Date) => (state === "resolved" ? 
 export const sentAt = (status: string, now: Date) => (status === "sent" ? now : null);
 
 export const incidentComponentRows = (incidentId: number, componentIds: readonly number[]) => componentIds.map((component_id) => ({ incident_id: incidentId, component_id }));
+
+export const totalsByUpdate = (rows: readonly Readonly<{ update_id: number; status: string; n: number }>[]) =>
+  new Map([...grouped(rows, (r) => r.update_id, (r) => r)].map(([id, mine]) => [id, countsByStatus(mine)]));

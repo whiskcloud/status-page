@@ -48,7 +48,7 @@ const cell = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g,
 export const subscribersCsv = (rows: readonly Readonly<{ email: string; confirmed_at: Date }>[]) =>
   `${["email,confirmed_at", ...rows.map((r) => `"${cell(r.email)}","${r.confirmed_at.toISOString()}"`)].join("\r\n")}\r\n`;
 
-export const statusFor = (error: string | undefined) => (error ? 400 : 200);
+export const statusFor = (error: string | undefined): 200 | 400 => (error ? 400 : 200);
 
 export const editedWindow = (i: Pick<Incident, "kind" | "starts_at" | "ends_at">, b: Body, tz: string) =>
   i.kind === "maintenance" ? windowFrom(b, tz) : { ok: true as const, value: { starts_at: i.starts_at, ends_at: i.ends_at } };

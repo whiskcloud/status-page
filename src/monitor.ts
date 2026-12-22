@@ -1,3 +1,4 @@
+import type { LookupAddress } from "node:dns";
 import { duration, isOpen, maintenanceState, type Incident, type Status } from "./model.js";
 import type { NewIncident, NewUpdate } from "./store.js";
 
@@ -202,3 +203,34 @@ export const dueMonitors = (all: readonly Monitor[], only: number | undefined) =
 
 export const failures = (checked: readonly Monitor[], results: readonly PromiseSettledResult<unknown>[]) =>
   results.flatMap((r, k) => (r.status === "rejected" ? [{ component_id: checked[k].component_id, err: String(r.reason) }] : []));
+
+export const checkPlan = (p: Probe, row: Monitor | undefined, checked: Monitor, incidents: readonly Incident[], names: ReadonlyMap<number, string>, now: Date) => {
+  const fresh = stillWatching(row, checked);
+  if (!fresh) return undefined;
+  const o = outcome(p, fresh);
+  const id = fresh.component_id;
+  const fx = next(fresh, o, contextFor(fresh, incidents, names.get(id), now));
+  const open = incidentToOpen(id, fx);
+  const resolve = updateToResolve(id, fx, incidents);
+  return {
+    id,
+    check: { ok: isUp(o), ms: o.ms, error: o.error },
+    open,
+    resolve,
+    statuses: open || resolve ? new Map<number, Status>() : statusesFrom(id, fx),
+    monitor: fx.monitor,
+    changed: fx.status ? { component_id: id, state: fx.monitor.state, error: o.error } : undefined,
+  };
+};
+
+export const bareHost = (u: URL) => u.hostname.replace(/^\[|\]$/g, "");
+
+export const privateLiteral = (ipVersion: number, host: string) => ipVersion > 0 && !publicAddress(host);
+
+type LookupReply = Readonly<{ blocked: true }> | Readonly<{ blocked: false; args: [address: string | LookupAddress[], family?: number] }>;
+
+export const lookupReply = (addrs: readonly LookupAddress[], all: boolean | undefined): LookupReply => {
+  const allPublic = addrs.length > 0 && addrs.every((a) => publicAddress(a.address));
+  if (!allPublic) return { blocked: true };
+  return { blocked: false, args: all ? [[...addrs]] : [addrs[0].address, addrs[0].family] };
+};

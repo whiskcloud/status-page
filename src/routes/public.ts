@@ -1,157 +1,124 @@
-//purity:shell
-import type { Context, Hono } from "hono";
-import { html } from "hono/html";
-import { demoOn } from "../demo.js";
+import type { Hono } from "hono";
+import { notFound, type On, type Page, type PageHandler } from "../answers.js";
 import { atom, badge, statusJson, summaryJson } from "../feeds.js";
-import { loadPage } from "../load.js";
-import { cleanEmail, zonedTime, type Component, type Shown } from "../model.js";
-import { cacheControl, confirmationNotice, inFeed, manageLink, monthLinks, monthOf, monthShown, shiftMonth, startedBy } from "../publicpages.js";
-import { sendConfirmation } from "../notify.js";
-import * as store from "../store.js";
-import { historyPage, incidentPage, statusPage, subscribePage, tokenPage } from "../views/public.js";
-import { icon } from "../views/icons.js";
-import { flash, form, idParam, text } from "../http.js";
+import { flash, idParam, text } from "../http.js";
 import { canPost } from "../identity.js";
-import { notFound, render, who } from "../web.js";
-import { log, publicUrl } from "../whisk.js";
+import { loadPage } from "../load.js";
+import { cleanEmail } from "../model.js";
+import { sendConfirmation } from "../notify.js";
+import type { Io } from "../ports.js";
+import { cacheControl, confirmationNotice, inFeed, startedBy } from "../publicpages.js";
+import { cardFor, confirmScreen, expiredScreen, historyView, incidentView, monthRange, subscribedScreen, unsubscribedScreen, unsubscribeScreen } from "../publicscreens.js";
+import type { Settings, Subscriber } from "../store.js";
+import { statusPage, subscribePage } from "../views/public.js";
 
-const cacheFor = (c: Context, seconds: number) => {
-  c.header("Cache-Control", cacheControl(who(c).audience, demoOn, seconds));
-};
+const cached = (audience: string, demo: boolean, seconds: number) => ({ "Cache-Control": cacheControl(audience, demo, seconds) });
 
-const demoCard = html`<form class="card demo-card" method="post" action="/demo/start" data-challenge>
-  <div><h2>Live demo</h2><span class="muted small">Post incidents, change statuses, schedule maintenance</span></div>
-  <button class="btn primary" type="submit">${icon.right} Look around</button>
-</form>`;
+const home: PageHandler = (io, req) =>
+  loadPage(io).then((p) => ({
+    title: p.s.name,
+    body: statusPage({ ...p, flash: flash(req), demoCard: cardFor(io.demo, canPost(req.id)) }),
+    s: p.s,
+    headers: cached(req.id.audience, io.demo, 15),
+  }));
 
-const cardFor = (demo: boolean, staff: boolean) => (demo && !staff ? demoCard : undefined);
-
-export const publicRoutes = (app: Hono) => {
-  app.get("/", async (c) => {
-    const p = await loadPage();
-    const staff = canPost(who(c));
-    cacheFor(c, 15);
-    return render(c, p.s.name, statusPage({ ...p, flash: flash(c), demoCard: cardFor(demoOn, staff) }), { s: p.s });
-  });
-
-  app.get("/incidents/:id", async (c) => {
-    const i = await store.incidentById(idParam(c));
-    if (!i) return notFound(c);
-    const [s, comps, updates] = await Promise.all([store.settings(), store.components(), store.updatesFor([i.id])]);
-    const now = new Date();
-    cacheFor(c, 15);
-    return render(
-      c,
-      i.title,
-      incidentPage({
-        s,
-        now,
-        i,
-        updates,
-        names: new Map(comps.map((x) => [x.id, x.name])),
-        shown: (x: Component): Shown => x.status,
-        manage: manageLink(canPost(who(c)), i.id),
-      }),
-      { s },
-    );
-  });
-
-  const history = async (c: Context, month?: string) => {
-    const s = await store.settings();
-    const now = new Date();
-    const { month: m, thisMonth } = monthShown(month, now, s.time_zone);
-    const from = zonedTime(`${m}-01`, "00:00", s.time_zone);
-    const to = zonedTime(`${shiftMonth(m, 1)}-01`, "00:00", s.time_zone);
-    const [incidents, first, comps] = await Promise.all([store.incidentsBetween(from, to), store.firstIncidentAt(), store.components()]);
-    const visible = startedBy(incidents, now);
-    const updates = await store.updatesFor(visible.map((i) => i.id));
-    const firstMonth = monthOf(first ?? now, s.time_zone);
-    cacheFor(c, 60);
-    return render(
-      c,
-      "Incident history",
-      historyPage({
-        s,
-        now,
-        month: m,
-        incidents: visible,
-        updates,
-        names: new Map(comps.map((x) => [x.id, x.name])),
-        shown: (x: Component): Shown => x.status,
-        ...monthLinks(m, thisMonth, firstMonth),
-      }),
-      { s },
-    );
-  };
-  app.get("/history", (c) => history(c));
-  app.get("/history/:month", (c) => history(c, c.req.param("month")));
-
-  app.get("/subscribe", async (c) => render(c, "Subscribe", subscribePage(await store.settings(), {})));
-
-  app.post("/subscribe", async (c) => {
-    const s = await store.settings();
-    const b = await form(c);
-    const raw = text(b.email, 254);
-    const email = cleanEmail(raw);
-    if (!email) return render(c, "Subscribe", subscribePage(s, { error: "Enter a valid email address.", email: raw }), { status: 400, s });
-    const sub = await store.subscribe(email);
-    if (sub.confirmed_at) return render(c, "Subscribe", subscribePage(s, { done: "You're already subscribed." }), { s });
-    try {
-      const sent = await sendConfirmation(sub);
-      return render(c, "Subscribe", subscribePage(s, { done: confirmationNotice(sent) }), { s });
-    } catch (err) {
-      log.warn({ err: String(err) }, "confirmation email failed");
-      return render(c, "Subscribe", subscribePage(s, { error: "The confirmation email could not be sent. Try again shortly.", email }), { status: 502, s });
-    }
-  });
-
-  app.get("/subscribe/confirm/:token", async (c) => {
-    const sub = await store.subscriberByToken(c.req.param("token"));
-    if (!sub) return render(c, "Confirm", tokenPage({ title: "This link has expired", error: "Subscribe again to get a new one." }), { status: 404 });
-    if (sub.confirmed_at) return render(c, "Confirm", tokenPage({ title: "Subscribed", done: "You'll get an email for each incident and maintenance update." }));
-    return render(c, "Confirm", tokenPage({ title: "Confirm your subscription", action: c.req.path, button: "Confirm" }));
-  });
-  app.post("/subscribe/confirm/:token", async (c) => {
-    const sub = await store.subscriberByToken(c.req.param("token"));
-    if (!sub) return render(c, "Confirm", tokenPage({ title: "This link has expired", error: "Subscribe again to get a new one." }), { status: 404 });
-    await store.confirmSubscriber(sub.id);
-    return render(c, "Confirm", tokenPage({ title: "Subscribed", done: "You'll get an email for each incident and maintenance update." }));
-  });
-
-  app.get("/unsubscribe/:token", async (c) => {
-    const sub = await store.subscriberByToken(c.req.param("token"));
-    if (!sub) return render(c, "Unsubscribe", tokenPage({ title: "Unsubscribed", done: "You won't get any more emails." }));
-    return render(c, "Unsubscribe", tokenPage({ title: `Unsubscribe ${sub.email}`, action: c.req.path, button: "Unsubscribe" }));
-  });
-  app.post("/unsubscribe/:token", async (c) => {
-    const sub = await store.subscriberByToken(c.req.param("token"));
-    if (sub) await store.removeSubscriber(sub.id);
-    return render(c, "Unsubscribe", tokenPage({ title: "Unsubscribed", done: "You won't get any more emails." }));
-  });
-
-  app.get("/feed.atom", async (c) => {
-    const p = await loadPage();
-    c.header("Cache-Control", "public, max-age=60");
-    return c.body(atom(p.s, publicUrl(), inFeed(p.incidents, p.now), p.updates, p.now), 200, {
-      "content-type": "application/atom+xml; charset=utf-8",
+const incident: PageHandler = (io, req) =>
+  io.store.incidentById(idParam(req)).then((i) => {
+    if (!i) return notFound();
+    return io.all([io.store.settings(), io.store.components(), io.store.updatesFor([i.id])]).then(([s, comps, updates]) => {
+      const view = incidentView({ s, now: io.now(), i, comps, updates, staff: canPost(req.id) });
+      return { ...view, s, headers: cached(req.id.audience, io.demo, 15) };
     });
   });
 
-  app.get("/badge.svg", async (c) => {
-    const p = await loadPage();
-    c.header("Cache-Control", "public, max-age=60");
-    return c.body(badge(p.overall), 200, { "content-type": "image/svg+xml" });
+const history: PageHandler = (io, req) =>
+  io.store.settings().then((s) => {
+    const now = io.now();
+    const { month, thisMonth, from, to } = monthRange(req.param("month"), now, s.time_zone);
+    return io.all([io.store.incidentsBetween(from, to), io.store.firstIncidentAt(), io.store.components()]).then(([incidents, first, comps]) => {
+      const visible = startedBy(incidents, now);
+      return io.store.updatesFor(visible.map((i) => i.id)).then((updates) => ({
+        title: "Incident history",
+        body: historyView({ s, now, month, thisMonth, first, incidents: visible, comps, updates }),
+        s,
+        headers: cached(req.id.audience, io.demo, 60),
+      }));
+    });
   });
 
-  const shapes = { status: statusJson, summary: summaryJson };
-  const json = async (c: Context, shape: keyof typeof shapes) => {
-    const p = await loadPage();
-    c.header("Cache-Control", "public, max-age=30");
-    c.header("Access-Control-Allow-Origin", "*");
-    const data = { ...p, base: publicUrl() };
-    return c.json(shapes[shape](data));
-  };
-  app.get("/api/v2/status.json", (c) => json(c, "status"));
-  app.get("/api/v2/summary.json", (c) => json(c, "summary"));
+const subscribeForm: PageHandler = (io) => io.store.settings().then((s) => ({ title: "Subscribe", body: subscribePage(s, {}) }));
 
+const confirmFirst = (io: Io, s: Settings, sub: Subscriber, email: string): Promise<Page> =>
+  sendConfirmation(io, sub)
+    .then((sent): Page => ({ title: "Subscribe", body: subscribePage(s, { done: confirmationNotice(sent) }), s }))
+    .catch((err: unknown): Page => {
+      io.log.warn({ err: String(err) }, "confirmation email failed");
+      return { title: "Subscribe", body: subscribePage(s, { error: "The confirmation email could not be sent. Try again shortly.", email }), status: 502, s };
+    });
+
+export const subscribe: PageHandler = (io, req) =>
+  io.store.settings().then((s) =>
+    req.form().then((b) => {
+      const raw = text(b.email, 254);
+      const email = cleanEmail(raw);
+      if (!email) return { title: "Subscribe", body: subscribePage(s, { error: "Enter a valid email address.", email: raw }), status: 400, s };
+      return io.store.subscribe(email).then((sub) => {
+        if (sub.confirmed_at) return { title: "Subscribe", body: subscribePage(s, { done: "You're already subscribed." }), s };
+        return confirmFirst(io, s, sub, email);
+      });
+    }),
+  );
+
+const subscriberOf: (io: Io, token: string | undefined) => Promise<Subscriber | undefined> = (io, token) => io.store.subscriberByToken(token ?? "");
+
+const confirmForm: PageHandler = (io, req) => subscriberOf(io, req.param("token")).then((sub) => ({ title: "Confirm", ...confirmScreen(sub, req.path) }));
+
+const confirm: PageHandler = (io, req) =>
+  subscriberOf(io, req.param("token")).then((sub) => {
+    if (!sub) return { title: "Confirm", ...expiredScreen() };
+    return io.store.confirmSubscriber(sub.id).then(() => ({ title: "Confirm", body: subscribedScreen().body }));
+  });
+
+const unsubscribeForm: PageHandler = (io, req) => subscriberOf(io, req.param("token")).then((sub) => ({ title: "Unsubscribe", body: unsubscribeScreen(sub, req.path) }));
+
+const unsubscribe: PageHandler = (io, req) =>
+  subscriberOf(io, req.param("token"))
+    .then((sub) => (sub ? io.store.removeSubscriber(sub.id) : undefined))
+    .then(() => ({ title: "Unsubscribe", body: unsubscribedScreen() }));
+
+const PUBLIC_MINUTE = { "Cache-Control": "public, max-age=60" };
+
+const feed: PageHandler = (io) =>
+  loadPage(io).then((p) => ({
+    content: atom(p.s, io.publicUrl(), inFeed(p.incidents, p.now), p.updates, p.now),
+    type: { "content-type": "application/atom+xml; charset=utf-8" },
+    headers: PUBLIC_MINUTE,
+  }));
+
+const badgeImage: PageHandler = (io) => loadPage(io).then((p) => ({ content: badge(p.overall), type: { "content-type": "image/svg+xml" }, headers: PUBLIC_MINUTE }));
+
+const shapes = { status: statusJson, summary: summaryJson };
+const json =
+  (shape: keyof typeof shapes): PageHandler =>
+  (io) =>
+    loadPage(io).then((p) => ({
+      json: shapes[shape]({ ...p, base: io.publicUrl() }),
+      headers: { "Cache-Control": "public, max-age=30", "Access-Control-Allow-Origin": "*" },
+    }));
+
+export const publicRoutes = (app: Hono, on: On) => {
+  app.get("/", on.page(home));
+  app.get("/incidents/:id", on.page(incident));
+  app.get("/history", on.page(history));
+  app.get("/history/:month", on.page(history));
+  app.get("/subscribe", on.page(subscribeForm));
+  app.post("/subscribe", on.page(subscribe));
+  app.get("/subscribe/confirm/:token", on.page(confirmForm));
+  app.post("/subscribe/confirm/:token", on.page(confirm));
+  app.get("/unsubscribe/:token", on.page(unsubscribeForm));
+  app.post("/unsubscribe/:token", on.page(unsubscribe));
+  app.get("/feed.atom", on.page(feed));
+  app.get("/badge.svg", on.page(badgeImage));
+  app.get("/api/v2/status.json", on.page(json("status")));
+  app.get("/api/v2/summary.json", on.page(json("summary")));
 };

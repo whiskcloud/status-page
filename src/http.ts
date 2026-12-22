@@ -1,4 +1,4 @@
-import type { Context } from "hono";
+import type { PageRequest } from "./answers.js";
 
 const flashes: Readonly<Record<string, string>> = {
   saved: "Saved.",
@@ -11,17 +11,16 @@ const flashes: Readonly<Record<string, string>> = {
   statuses: "Statuses saved.",
   checked: "Checked.",
 };
-export const flash = (c: Context) => flashes[c.req.query("ok") ?? ""];
+export const flash = (req: Pick<PageRequest, "query">) => flashes[req.query("ok") ?? ""];
 
 export const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().replace(/\r\n/g, "\n").slice(0, max) : "");
 export const posInt = (v: unknown) => {
   const n = Number(v);
   return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : 0;
 };
-export const idParam = (c: Context, name = "id") => posInt(c.req.param(name));
+export const idParam = (req: Pick<PageRequest, "param">) => posInt(req.param("id"));
 
 export const many = (v: unknown): readonly string[] => (Array.isArray(v) ? v.map(String) : v === undefined ? [] : [String(v)]);
-export const form = (c: Context) => c.req.parseBody({ all: true }) as Promise<Record<string, unknown>>;
 
 export const isApiPath = (path: string) => path.startsWith("/api/");
 
@@ -35,3 +34,5 @@ export const internalError = (ref: string) => ({ error: { code: "INTERNAL", mess
 
 export const errorPage = (ref: string) =>
   `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Something went wrong</title><body style="font-family:system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem"><h1>Something went wrong</h1><p>Try again in a moment. Reference: ${ref}</p><p><a href="/">Current status</a></p></body>`;
+
+export const forceAfterMs = (graceSeconds: string | undefined) => (Number(graceSeconds ?? 28) - 2) * 1000;

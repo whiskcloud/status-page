@@ -1,87 +1,77 @@
-//purity:shell
 import { BATCH } from "./batches.js";
-import { demoOn } from "./demo.js";
 import { confirmEmail, fromHeader, updateEmail, type Mail } from "./emails.js";
-import { formatWhen, stateLabel } from "./model.js";
-import * as store from "./store.js";
-import { enqueue, log, publicUrl, queueAvailable, whiskApi } from "./whisk.js";
+import { formatWhen, type Component, type Incident, type Update } from "./model.js";
+import { affected, errorText, joined, queuedSubject, updateLinks } from "./notifyrules.js";
+import { oneByOne, type Io } from "./ports.js";
+import type * as store from "./store.js";
 
-const deliver = async (s: store.Settings, m: Mail): Promise<"sent" | "demo"> => {
-  if (demoOn) return "demo";
-  await whiskApi("/email/send", { to: m.to, subject: m.subject, html: m.html, text: m.text, from: fromHeader(s) });
-  return "sent";
+const deliver = (io: Io, s: store.Settings, m: Mail): Promise<"sent" | "demo"> => {
+  if (io.demo) return Promise.resolve("demo");
+  return io.whiskApi("/email/send", { to: m.to, subject: m.subject, html: m.html, text: m.text, from: fromHeader(s) }).then(() => "sent");
 };
 
-export const sendConfirmation = async (sub: store.Subscriber) => {
-  const s = await store.settings();
-  const m = await confirmEmail(s, { to: sub.email, link: `${publicUrl()}/subscribe/confirm/${sub.token}` });
-  try {
-    const status = await deliver(s, m);
-    await store.recordEmail({ kind: "confirm", to_email: m.to, subject: m.subject, status });
-    return status;
-  } catch (err) {
-    await store.recordEmail({ kind: "confirm", to_email: m.to, subject: m.subject, status: "failed", error: String((err as Error).message ?? err) });
-    throw err;
+const recordConfirmation = (io: Io, s: store.Settings, m: Mail) => {
+  const sent = { kind: "confirm", to_email: m.to, subject: m.subject };
+  return deliver(io, s, m)
+    .then((status) => io.store.recordEmail({ ...sent, status }).then(() => status))
+    .catch((err: unknown) => io.store.recordEmail({ ...sent, status: "failed", error: errorText(err) }).then(() => Promise.reject(err)));
+};
+
+export const sendConfirmation = (io: Io, sub: store.Subscriber) =>
+  io.store.settings().then((s) =>
+    confirmEmail(s, { to: sub.email, link: `${io.publicUrl()}/subscribe/confirm/${sub.token}` }).then((m) => recordConfirmation(io, s, m)),
+  );
+
+const updateWithIncident = (io: Io, updateId: number) =>
+  io.store.updateById(updateId).then((u) => (u ? io.store.incidentById(u.incident_id) : Promise.resolve(undefined)).then((i) => joined(u, i)));
+
+export const queueUpdate = (io: Io, updateId: number): Promise<number> =>
+  updateWithIncident(io, updateId).then((known) => {
+    if (!known) return 0;
+    if (!known.u.notify) return 0;
+    return io.store.settings().then((s) => io.store.queueUpdateEmails(updateId, queuedSubject(s.name, known.u, known.i)));
+  });
+
+type PendingEmail = Awaited<ReturnType<Io["store"]["pendingEmails"]>>[number];
+type Sending = Readonly<{ s: store.Settings; u: Update; i: Incident; comps: readonly Component[] }>;
+
+const sendOne = (io: Io, { s, u, i, comps }: Sending, r: PendingEmail) =>
+  updateEmail(s, {
+    to: r.to_email,
+    incident: i,
+    update: u,
+    components: affected(comps, i),
+    when: (d: Date) => formatWhen(d, s.time_zone, io.now()),
+    ...updateLinks(io.publicUrl(), i.id, r.token),
+  }).then((m) =>
+    deliver(io, s, m)
+      .then((status) => io.store.markEmail(r.id, status))
+      .catch((err: unknown) => io.store.markEmail(r.id, "failed", errorText(err))),
+  );
+
+export const sendBatch = (io: Io, updateId: number): Promise<number> =>
+  updateWithIncident(io, updateId).then((known) => {
+    if (!known) return 0;
+    return io
+      .all([io.store.settings(), io.store.components(), io.store.pendingEmails(updateId, BATCH)])
+      .then(([s, comps, rows]) => oneByOne(rows, (r) => sendOne(io, { ...known, s, comps }, r)).then(() => rows.length));
+  });
+
+const drain = (io: Io, updateId: number): Promise<void> =>
+  sendBatch(io, updateId).then((sent) => (sent ? io.pause().then(() => drain(io, updateId)) : undefined));
+
+const sendInBackground = (io: Io, updateId: number) =>
+  void queueUpdate(io, updateId)
+    .then(() => drain(io, updateId))
+    .catch((err) => io.log.error({ err: String(err), update_id: updateId }, "could not send update emails"));
+
+export const announce = (io: Io, updateId: number): Promise<void> => {
+  if (!io.queueAvailable()) {
+    sendInBackground(io, updateId);
+    return Promise.resolve();
   }
-};
-
-export const queueUpdate = async (updateId: number) => {
-  const u = await store.updateById(updateId);
-  const i = u && (await store.incidentById(u.incident_id));
-  if (!u || !i || !u.notify) return 0;
-  const s = await store.settings();
-  return store.queueUpdateEmails(updateId, `[${s.name}] ${stateLabel[u.state]}: ${i.title}`);
-};
-
-export const sendBatch = async (updateId: number) => {
-  const u = await store.updateById(updateId);
-  const i = u && (await store.incidentById(u.incident_id));
-  if (!u || !i) return 0;
-  const [s, comps, rows] = await Promise.all([store.settings(), store.components(), store.pendingEmails(updateId, BATCH)]);
-  const names = comps.filter((c) => i.component_ids.includes(c.id)).map((c) => c.name);
-  const when = (d: Date) => formatWhen(d, s.time_zone, new Date());
-  for (const r of rows) {
-    const m = await updateEmail(s, {
-      to: r.to_email,
-      incident: i,
-      update: u,
-      components: names,
-      when,
-      link: `${publicUrl()}/incidents/${i.id}`,
-      unsubscribe: `${publicUrl()}/unsubscribe/${r.token ?? ""}`,
-    });
-    try {
-      await store.markEmail(r.id, await deliver(s, m));
-    } catch (err) {
-      await store.markEmail(r.id, "failed", String((err as Error).message ?? err));
-    }
-  }
-  return rows.length;
-};
-
-const pause = () => new Promise((r) => setTimeout(r, 1000));
-
-const drain = async (updateId: number): Promise<void> => {
-  const sent = await sendBatch(updateId);
-  if (!sent) return;
-  await pause();
-  return drain(updateId);
-};
-
-const sendInBackground = (updateId: number) =>
-  void queueUpdate(updateId)
-    .then(() => drain(updateId))
-    .catch((err) => log.error({ err: String(err), update_id: updateId }, "could not send update emails"));
-
-export const announce = async (updateId: number) => {
-  try {
-    const queued = queueAvailable();
-    if (queued) {
-      await enqueue("update.posted", { update_id: updateId }, `update-${updateId}`);
-      return;
-    }
-  } catch (err) {
-    log.warn({ err: String(err), update_id: updateId }, "queue refused the event; sending in the background");
-  }
-  sendInBackground(updateId);
+  return io.enqueue("update.posted", { update_id: updateId }, `update-${updateId}`).catch((err: unknown) => {
+    io.log.warn({ err: String(err), update_id: updateId }, "queue refused the event; sending in the background");
+    sendInBackground(io, updateId);
+  });
 };

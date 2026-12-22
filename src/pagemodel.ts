@@ -32,6 +32,8 @@ type Gathered = Readonly<{
   updates: ReadonlyMap<number, readonly Update[]>;
 }>;
 
+export type Loaded = ReturnType<typeof pageModel>;
+
 export const pageModel = ({ s, now, groups, comps, incidents, changes, updates }: Gathered) => {
   const tz = s.time_zone;
   const shown = (c: Component): Shown => shownStatus(c, incidents, now);

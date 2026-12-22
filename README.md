@@ -138,12 +138,14 @@ emailing subscribers. Errors are `{"error": {"code", "message", "fix"}}`.
 
 Hono on Node, Postgres through `postgres`, no front-end framework. Pages render on the server; a
 small script adds the uptime tooltips, the bot challenge and the logo upload. Decisions are pure
-functions over read-only data, and the database, email and queue are thin shells around them.
+functions over read-only data. The database, email, queue, clock and network are one typed value,
+`io`, that handlers are given, so they can be run in a test with a fake one.
 
 ```
 src/model.ts          pure: statuses, the banner, maintenance state, uptime, time zones
 src/monitor.ts        pure: what a check found and what it changes on the page
-src/checks.ts         fetches each monitor's address and writes what monitor.ts decided
+src/checks.ts         fetches a monitor's address, public addresses only
+src/monitorRun.ts     runs the due checks and writes what monitor.ts decided
 src/forms.ts          pure: reading staff forms and API bodies into changes
 src/*forms.ts         pure: what each screen reads and shows
 src/publicpages.ts    pure: what the public pages decide
@@ -155,9 +157,11 @@ src/sample.ts         pure: the sample page, relative to now
 src/load.ts           gathers what a page needs
 src/pagemodel.ts      pure: works the public page out from it with model.ts
 src/store.ts          one small query per function
+src/ports.ts          what io offers; src/io.ts builds it from the real database, queue and clock
+src/answers.ts        pure: what a handler may answer; src/web.ts turns it into a response
 src/notify.ts         confirmation and update emails, written down first, sent in batches
 src/functions.ts      notify-subscribers, the monitor and the nightly tidy (Inngest, on Whisk's queue)
-src/api.ts            /api/v1
+src/api.ts            /api/v1, answered by src/apiCalls.ts
 src/routes/           the public pages and the staff screens
 src/views/            layout, pages, styles, icons, the browser script
 src/demo.ts           the live demo only; delete it in your copy if you like

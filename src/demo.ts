@@ -2,13 +2,14 @@
 import type { Context, Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { sql } from "./db.js";
+import { hasGuestPass } from "./identity.js";
 import { writeSample } from "./seed.js";
 import { inngest, log } from "./whisk.js";
 
 export const demoOn = process.env.DEMO === "1";
 
 const COOKIE = "guest";
-export const hasGuestCookie = (c: Context) => getCookie(c, COOKIE) === "1" || getCookie(c, `__Host-${COOKIE}`) === "1";
+export const hasGuestCookie = (c: Context) => hasGuestPass(getCookie(c, COOKIE), getCookie(c, `__Host-${COOKIE}`));
 
 export const demoRoutes = (app: Hono) => {
   app.post("/demo/start", (c) => {

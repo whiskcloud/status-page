@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { averageMs, checksUptime, DEMO_HOSTS, monitorFrom, next, outcome, publicAddress, publicHost, type Monitor, type Outcome } from "../src/monitor.js";
+import { averageMs, checkPlan, checksUptime, DEMO_HOSTS, lookupReply, privateLiteral, monitorFrom, next, outcome, publicAddress, publicHost, type Monitor, type Outcome } from "../src/monitor.js";
 
 const now = new Date("2026-10-10T20:00:00Z");
 const m = (o: Partial<Monitor> = {}): Monitor => ({
@@ -120,4 +120,27 @@ test("uptime and average response time of the last checks", () => {
   assert.equal(averageMs(cs), 150);
   assert.equal(checksUptime([]), null);
   assert.equal(averageMs([{ ok: false, ms: null }]), null);
+});
+
+test("a lookup is answered only when every address is public", () => {
+  const open = { address: "93.184.215.14", family: 4 };
+  assert.deepEqual(lookupReply([open], true), { blocked: false, args: [[open]] });
+  assert.deepEqual(lookupReply([open], false), { blocked: false, args: [open.address, 4] });
+  assert.deepEqual(lookupReply([open, { address: "10.0.0.1", family: 4 }], true), { blocked: true });
+  assert.deepEqual(lookupReply([], false), { blocked: true });
+  assert.equal(privateLiteral(4, "127.0.0.1"), true);
+  assert.equal(privateLiteral(0, "example.com"), false);
+});
+
+test("a check writes what the monitor decides, and nothing once the address has changed", () => {
+  const failing = m({ fails: 1 });
+  const probe = { status: 503, ms: 40, body: "" };
+  assert.equal(checkPlan(probe, undefined, failing, [], new Map(), now), undefined);
+  assert.equal(checkPlan(probe, m({ url: "https://example.org/" }), failing, [], new Map(), now), undefined);
+  const plan = checkPlan(probe, failing, failing, [], new Map([[1, "API"]]), now)!;
+  assert.deepEqual(plan.check, { ok: false, ms: 40, error: "HTTP 503" });
+  assert.equal(plan.open?.title, "API is down");
+  assert.equal(plan.statuses.size, 0);
+  const quiet = checkPlan(probe, m({ fails: 1, open_incidents: false }), failing, [], new Map(), now)!;
+  assert.deepEqual([...quiet.statuses], [[1, "major"]]);
 });
